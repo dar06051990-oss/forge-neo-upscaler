@@ -1,7 +1,7 @@
 name: Upscaler regression checks
 on:
   push:
-    branches: [main, test/forge-neo-upscaler]
+    branches: [main, test/forge-neo-upscaler, test/standalone-kandinsky]
   pull_request:
 permissions:
   contents: read
@@ -13,5 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: python -m py_compile scripts/seedvr2_script.py src/utils/constants.py
+      - run: python -m py_compile forge_neo_kandinsky.py scripts/seedvr2_script.py src/utils/constants.py
       - run: python tests/test_upscaler_model_folders.py
+      - run: python tests/test_kandinsky_overlap.py
+      - run: python tests/test_kandinsky_metadata.py
+      - run: python tests/test_seedvr2_metadata.py

@@ -1,0 +1,31 @@
+name: Test and publish Forge Neo Upscaler v1.1.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-upscaler-v110.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m py_compile forge_neo_kandinsky.py scripts/seedvr2_script.py src/utils/constants.py
+      - run: python tests/test_upscaler_model_folders.py
+      - run: python tests/test_kandinsky_overlap.py
+      - run: python tests/test_kandinsky_metadata.py
+      - run: python tests/test_seedvr2_metadata.py
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            echo "v1.1.0 already exists; no replacement performed."
+          else
+            gh release create v1.1.0 --target "$GITHUB_SHA" --title "Forge Neo Upscaler v1.1.0" --notes-file RELEASE_NOTES.md --latest
+          fi

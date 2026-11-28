@@ -10,9 +10,9 @@ Install this repository through **Extensions → Install from URL**, or update a
 
 Repository: https://github.com/dar06051990-oss/seedvr2-webui-neo-extension
 
-For Kandinsky SR, also install the original [sd-forge-kandinsky-sr](https://github.com/CjBloodZ/sd-forge-kandinsky-sr) extension by CjBloodZ. Its backend is loaded from the separately installed extension. No Kandinsky source code or model weights are bundled here. SeedVR2 remains available when that optional backend is not installed. If you do not want the original Kandinsky UI, you can try disabling its extension in Forge while keeping its files on disk, then restart.
+Both engines are now included in this extension. No separate Kandinsky SR extension, ComfyUI installation or additional Python environment is required. Download the model files separately as described below. If the original Kandinsky SR extension is already installed, you may disable or remove it; it is no longer a dependency.
 
-SeedVR2 dependencies are unchanged. If its install script fails, install `rotary-embedding-torch` in the Python environment used by Forge. Native quantized SeedVR2 checkpoints require a compatible Forge Neo/comfy-kitchen build (at least 0.2.15 for the original quantized support). Kandinsky SR requires a compatible Forge Neo build as described by its author.
+SeedVR2 dependencies are unchanged. If its install script fails, install `rotary-embedding-torch` in the Python environment used by Forge. Native quantized models require a compatible Forge Neo and comfy-kitchen build. The standalone Kandinsky backend uses Forge Neo's native operations, memory management and FLUX.1 VAE.
 
 ## Models
 
@@ -48,6 +48,18 @@ Choose **Forge Neo Upscaler** in the **Script** dropdown at the bottom of txt2im
 - Manual gallery saving remains available. Automatic saving of the upscaled result is optional and disabled by default.
 - The integration attempts to release the other engine's model cache before running the selected engine. Changing a UI selection alone does not unload models.
 - Interruption uses Forge's existing Stop mechanism.
+- Kandinsky reports tile progress, processing stages and separate timings in the console. Fast mode uses Forge SDPA; it does not use the external extension's custom Triton kernels.
+- Both engines preserve available original Forge generation metadata and append their own post-processing parameters. Pure upscaling does not invent missing original diffusion settings.
+
+## v1.1.0
+
+- Standalone Kandinsky ImageSR 2.0 backend based on the official MIT-licensed architecture.
+- Corrected Kandinsky tile-overlap control and validation.
+- Detailed tile progress and timings, separate from base generation.
+- Corrected metadata for both SeedVR2 and Kandinsky SR, preserving source parameters where available.
+- Shared model folder and legacy paths retained.
+
+The owner tested the updated workflow on Windows with Forge Neo and INT8 ConvRot. Automated syntax, folder discovery, overlap and metadata tests pass. Other GPU configurations, BF16 inference and every possible checkpoint have not been independently validated.
 
 ## v1.0.0
 
@@ -57,4 +69,4 @@ The owner tested the integration and folder layout in Forge Neo on Windows. Auto
 
 ## Credits
 
-Based on the original SeedVR2 WebUI integration by yamosin and the SeedVR2 project. Kandinsky ImageSR integration uses the separately installed backend by [CjBloodZ](https://github.com/CjBloodZ/sd-forge-kandinsky-sr). Model authors and upstream projects retain their respective rights.
+Based on the original SeedVR2 WebUI integration by yamosin and the SeedVR2 project. The standalone Kandinsky ImageSR backend follows the official [kandinskylab/kandinsky-image-sr](https://github.com/kandinskylab/kandinsky-image-sr) architecture and one-step algorithm (MIT; see LICENSE-Kandinsky-MIT). Converted model files are available from PedroMarinhoDev. The previous v1.0.0 optional integration used CjBloodZ's separately installed extension; v1.1.0 does not depend on it. Model authors and upstream projects retain their respective rights.
