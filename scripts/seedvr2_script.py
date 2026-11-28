@@ -86,6 +86,45 @@ def _kandinsky_choices(registry):
 
 
 # 定义一个自定义异常，用于优雅地中断 SeedVR2
+def _kandinsky_infotext(original_info, prompt, negative, seed, input_size, output_size,
+                       dit_path, vae_path, creativity, kernels, tile_batch, overlap):
+    """Keep the original Forge parameter line; put post-processing fields after it."""
+    import re
+    import json
+
+    def quote(value):
+        value = str(value)
+        return json.dumps(value, ensure_ascii=False) if any(c in value for c in ',\n\r"') else value
+
+    text = original_info.strip() if isinstance(original_info, str) else ""
+    head, _, line = text.rpartition("\n")
+    valid = bool(re.match(r"^(?:Steps|Size|Sampler|Seed):\s*", line, re.I)
+                 and re.search(r"(?:^|,\s*)Seed:\s*-?\d+", line)
+                 and re.search(r"(?:^|,\s*)Size:\s*\d+x\d+", line))
+    size = f"{output_size[0]}x{output_size[1]}"
+    if valid:
+        # Preserve every original field, including the original generation size.
+        # Put Size first only for older Seed-first metadata.
+        line = re.sub(r"(^|,\s*)Size:\s*\d+x\d+", lambda m: m.group(1)+"Size: "+size, line, count=1)
+        if line.lower().startswith("seed:"):
+            line = f"Size: {size}, " + re.sub(r",\s*Size:\s*\d+x\d+", "", line, count=1)
+        body = head
+    else:
+        body = prompt + ("\nNegative prompt: " + negative if negative else "")
+        line = f"Size: {size}, Seed: {seed}"
+    fields = {
+        "Upscaler": "Kandinsky SR",
+        "Kandinsky SR Input Size": f"{input_size[0]}x{input_size[1]}",
+        "Kandinsky SR Model": os.path.basename(dit_path),
+        "Kandinsky SR VAE": os.path.basename(vae_path),
+        "Kandinsky SR Creativity": creativity,
+        "Kandinsky SR Kernels": kernels,
+        "Kandinsky SR Tile Batch": tile_batch,
+        "Kandinsky SR Tile Overlap": f"{overlap:.0%}",
+    }
+    return (body + "\n" + line + ", " + ", ".join(f"{k}: {quote(v)}" for k,v in fields.items())).strip()
+
+
 class SeedVR2Interrupted(Exception):
     pass
 
@@ -267,11 +306,13 @@ class Script(scripts.Script):
                 )
                 if shared.state.interrupted:
                     break
-                # Keep a Forge-parser-compatible parameter line for manual gallery saving.
-                info = (prompt + ("\nNegative prompt: " + negative if negative else "") +
-                        f"\nSeed: {seed}, Size: {result.width}x{result.height}, "
-                        f"Kandinsky SR Model: {os.path.basename(dit_path)}, "
-                        f"Kandinsky SR Creativity: {int(creativity)}, Kandinsky SR Kernels: {kernels}")
+                original_info = (at("infotexts", i + offset, "") if base is not None
+                                 else original.info.get("parameters", ""))
+                info = _kandinsky_infotext(
+                    original_info, prompt, negative, seed, original.size, result.size,
+                    dit_path, vae_path, int(creativity), kernels, int(tile_batch),
+                    image.normalize_overlap(overlap, model.overlap),
+                )
                 if auto_save_result:
                     images.save_image(result, p.outpath_samples, "", seed, prompt,
                                       shared.opts.samples_format, info=info, p=p, suffix="-ksr")
