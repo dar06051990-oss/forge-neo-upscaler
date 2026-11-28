@@ -26,6 +26,16 @@ LEGACY_SEED_DIRS = (
 )
 
 
+def _engine_dirs(root, names):
+    """Find engine subfolders, including junctions and directory symlinks."""
+    try:
+        entries = sorted(os.listdir(root), key=str.casefold)
+    except OSError:
+        return []
+    return [os.path.join(root, name) for name in entries
+            if name.casefold() in names and os.path.isdir(os.path.join(root, name))]
+
+
 def _model_files(directory):
     try:
         return [name for name in sorted(os.listdir(directory), key=str.casefold)
@@ -36,7 +46,7 @@ def _model_files(directory):
 
 def _seed_choices():
     dit, vae = {}, {}
-    for directory in (MODEL_DIR, *LEGACY_SEED_DIRS):
+    for directory in (MODEL_DIR, *_engine_dirs(MODEL_DIR, {"seedvr2"}), *LEGACY_SEED_DIRS):
         for name in _model_files(directory):
             low = name.lower()
             if not low.endswith((".gguf", ".safetensors")):
@@ -52,17 +62,18 @@ def _seed_choices():
 
 def _kandinsky_choices(registry):
     sr, vae = {}, {}
-    for name in _model_files(MODEL_DIR):
-        low = name.lower()
-        if not low.endswith(registry.EXTENSIONS):
-            continue
-        path = os.path.join(MODEL_DIR, name)
-        if "kandinsky_image_sr" in low or "imagesr" in low:
-            sr[name] = path
-        elif not ("seedvr2" in low or low.startswith("ema_vae")) and (
-            low in ("ae.safetensors", "ae.sft") or "flux" in low and ("vae" in low or "ae" in low)
-        ):
-            vae[name] = path
+    for directory in (MODEL_DIR, *_engine_dirs(MODEL_DIR, {"kandinskysr", "kandinsky-sr", "kandinsky_sr", "kandinsky"})):
+        for name in _model_files(directory):
+            low = name.lower()
+            if not low.endswith(registry.EXTENSIONS):
+                continue
+            path = os.path.join(directory, name)
+            if "kandinsky_image_sr" in low or "imagesr" in low:
+                sr.setdefault(name, path)
+            elif not ("seedvr2" in low or low.startswith("ema_vae")) and (
+                low in ("ae.safetensors", "ae.sft") or "flux" in low and ("vae" in low or "ae" in low)
+            ):
+                vae.setdefault(name, path)
     for label, path in registry.scan_image_sr_models().items():
         low = os.path.basename(path).lower()
         if "kandinsky_image_sr" in low or "imagesr" in low:
