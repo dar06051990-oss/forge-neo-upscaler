@@ -101,25 +101,10 @@ class Script(scripts.Script):
 
 
     def _kandinsky(self):
-        # Reuse the separately installed CjBloodZ extension, never vendor its code.
-        package = "kandinsky_sr_forge"
-        if package not in sys.modules:
-            roots = [os.path.dirname(EXTENSION_ROOT)]
-            try:
-                for root in roots:
-                    for name in sorted(os.listdir(root)):
-                        candidate = os.path.join(root, name)
-                        if os.path.isfile(os.path.join(candidate, package, "__init__.py")):
-                            if candidate not in sys.path:
-                                sys.path.insert(0, candidate)
-                            break
-            except OSError:
-                pass
-        ui = importlib.import_module(package + ".ui_shared")
-        registry = importlib.import_module(package + ".registry")
-        image = importlib.import_module(package + ".image")
-        ops = importlib.import_module(package + ".ops")
-        return ui, registry, image, ops
+        if EXTENSION_ROOT not in sys.path:
+            sys.path.insert(0, EXTENSION_ROOT)
+        backend = importlib.import_module("forge_neo_kandinsky")
+        return backend, backend, backend, backend
 
     def ui(self, is_img2img):
         _UPSCALER_INSTANCES.add(self)
@@ -141,7 +126,7 @@ class Script(scripts.Script):
         with gr.Group(visible=False) as kandinsky_panel:
             k_controls = []
             if available:
-                gr.Markdown("Kandinsky ImageSR 2.0 backend by CjBloodZ")
+                gr.Markdown("Kandinsky ImageSR 2.0 — native Forge backend")
                 prefix = "neo_upscaler_ksr_i2i" if is_img2img else "neo_upscaler_ksr_t2i"
                 c = self._kandinsky_model_ui(prefix)
                 k_controls = [c[k] for k in (
@@ -161,7 +146,7 @@ class Script(scripts.Script):
                         gr.Slider(label="Tile Overlap", minimum=0.10, maximum=0.50, step=0.05, value=0.25),
                     ])
         if not available:
-            gr.Markdown("Kandinsky SR is unavailable. Install CjBloodZ/sd-forge-kandinsky-sr separately and restart Forge. Error: " + missing)
+            gr.Markdown("Kandinsky SR backend failed to load. Error: " + missing)
         engine.change(
             fn=lambda choice: (gr.update(visible=choice == "SeedVR2"),
                                gr.update(visible=choice == "Kandinsky SR")),
@@ -189,7 +174,7 @@ class Script(scripts.Script):
     def run(self, p, engine, *values):
         if engine == "SeedVR2":
             # Do not load the other engine just to unload it.
-            registry = sys.modules.get("kandinsky_sr_forge.registry")
+            registry = sys.modules.get("forge_neo_kandinsky")
             if registry is not None:
                 registry.GLOBAL_CACHE.unload_all()
             return self._seed_run(p, *values[:15])
