@@ -195,7 +195,8 @@ class Script(scripts.Script):
             for i, original in enumerate(source):
                 if shared.state.interrupted:
                     break
-                seed = int(at("all_seeds", i, getattr(p, "seed", -1)) or -1)
+                seed_value = at("all_seeds", i, getattr(p, "seed", -1))
+                seed = int(seed_value if seed_value is not None and seed_value != "" else -1)
                 if seed < 0:
                     seed = random.randint(0, 2147483647)
                 prompt = str(at("all_prompts", i, getattr(p, "prompt", "")) or "")
