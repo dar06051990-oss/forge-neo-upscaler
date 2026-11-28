@@ -16,3 +16,4 @@ jobs:
       - run: python tests/test_upscaler_model_folders.py
       - run: python tests/test_kandinsky_overlap.py
       - run: python tests/test_kandinsky_metadata.py
+      - run: python tests/test_seedvr2_metadata.py

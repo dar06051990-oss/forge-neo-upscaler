@@ -125,6 +125,43 @@ def _kandinsky_infotext(original_info, prompt, negative, seed, input_size, outpu
     return (body + "\n" + line + ", " + ", ".join(f"{k}: {quote(v)}" for k,v in fields.items())).strip()
 
 
+def _seedvr2_infotext(original_info, prompt, negative, seed, input_size, output_size,
+                      dit, vae, resolution):
+    """Preserve source generation metadata, without inventing diffusion settings."""
+    import re
+    import json
+
+    def quote(value):
+        value = str(value)
+        return json.dumps(value, ensure_ascii=False) if any(c in value for c in ',\n\r"') else value
+
+    text = original_info.strip() if isinstance(original_info, str) else ""
+    body, _, line = text.rpartition("\n")
+    size = f"{output_size[0]}x{output_size[1]}"
+    seed_match = re.search(r"(?:^|,\s*)Seed:\s*(-?\d+)(?=,|$)", line)
+    size_match = re.search(r"(?:^|,\s*)Size:\s*(\d+x\d+)(?=,|$)", line)
+    if re.match(r"^(?:Steps|Size|Sampler|Seed):\s*", line, re.I) and seed_match and size_match:
+        original_size = size_match.group(1)
+        line = re.sub(r"(^|,\s*)Size:\s*\d+x\d+(?=,|$)", lambda m: m.group(1)+"Size: "+size, line, count=1)
+        if line.lower().startswith("seed:"):
+            line = f"Size: {size}, " + re.sub(r",\s*Size:\s*\d+x\d+(?=,|$)", "", line, count=1)
+    else:
+        original_size = None
+        body = prompt + ("\nNegative prompt: " + negative if negative else "")
+        line = f"Size: {size}, Seed: {seed}"
+    fields = {
+        "Upscaler": "SeedVR2",
+        "SeedVR2 Input Size": f"{input_size[0]}x{input_size[1]}",
+        "SeedVR2 Model": os.path.basename(dit),
+        "SeedVR2 VAE": os.path.basename(vae),
+        "SeedVR2 Resolution": resolution,
+        "SeedVR2 Seed": seed,
+    }
+    if original_size and original_size != fields["SeedVR2 Input Size"]:
+        fields["SeedVR2 Source Generation Size"] = original_size
+    return (body + "\n" + line + ", " + ", ".join(f"{k}: {quote(v)}" for k,v in fields.items())).strip()
+
+
 class SeedVR2Interrupted(Exception):
     pass
 
@@ -452,6 +489,7 @@ class Script(scripts.Script):
                 if current_script and p.scripts:
                     p.scripts.scripts.append(current_script)
 
+        processed_base = None
         # --- Txt2Img / Img2Img chaining ---
         if isinstance(p, StableDiffusionProcessingTxt2Img):
             processed_base = run_base_forge_generation("txt2img")
@@ -498,6 +536,15 @@ class Script(scripts.Script):
             if not getattr(p, "init_images", None):
                 return Processed(p, [], p.seed, "SeedVR2: no img2img input image found")
             input_img = p.init_images[0]
+
+        # Capture the source metadata before unloading the diffusion model.
+        original_info = input_img.info.get("parameters", "")
+        if processed_base is not None:
+            base_infos = getattr(processed_base, "infotexts", None)
+            if base_infos and isinstance(base_infos[0], str) and base_infos[0].strip():
+                original_info = base_infos[0]
+            elif getattr(processed_base, "info", None):
+                original_info = processed_base.info
 
         # --- 显存清理 ---
         if unload_sd:
@@ -658,68 +705,34 @@ class Script(scripts.Script):
             out_np = (tensor_f32.numpy() * 255.0).astype(np.uint8)
             out_pil = Image.fromarray(out_np)
 
-            # 保存 / Gallery metadata
-            # Forge Neo's save button parses Processed.infotexts and requires
-            # a normal A1111-style final parameter line containing Seed.
-            p.extra_generation_params["SeedVR2 Model"] = dit_model_name
-            p.extra_generation_params["SeedVR2 Resolution"] = int(resolution)
-
+            # Use the source's real generation parameters, not create_infotext
+            # after unloading the diffusion checkpoint (or during pure upscale).
             prompt_text = p.prompt[0] if isinstance(p.prompt, list) and p.prompt else (p.prompt or "")
             negative_prompt_text = (
                 p.negative_prompt[0]
                 if isinstance(p.negative_prompt, list) and p.negative_prompt
                 else (p.negative_prompt or "")
             )
+            if processed_base is not None:
+                base_prompts = getattr(processed_base, "all_prompts", None)
+                base_negatives = getattr(processed_base, "all_negative_prompts", None)
+                if base_prompts:
+                    prompt_text = base_prompts[0]
+                if base_negatives:
+                    negative_prompt_text = base_negatives[0]
 
-            # Use the SeedVR2 seed (which may differ from the base-generation seed).
             info_prompts = [prompt_text]
             info_negative_prompts = [negative_prompt_text]
             info_seeds = [int(args.seed)]
             info_subseeds = [
                 int(p.all_subseeds[0])
                 if getattr(p, "all_subseeds", None)
-                else int(getattr(p, "subseed", -1) or -1)
+                else int(p.subseed if getattr(p, "subseed", None) is not None else -1)
             ]
-
-            try:
-                infotext = create_infotext(
-                    p,
-                    info_prompts,
-                    info_seeds,
-                    info_subseeds,
-                    index=0,
-                    all_negative_prompts=info_negative_prompts,
-                )
-
-                # create_infotext uses p.width/p.height. For SeedVR2 the gallery
-                # contains the upscaled image, so replace Size with output size.
-                lines = infotext.split("\n")
-                if lines:
-                    import re
-                    lines[-1] = re.sub(
-                        r"(?:^|, )Size: \d+x\d+",
-                        lambda m: (", " if m.group(0).startswith(", ") else "")
-                        + f"Size: {out_pil.width}x{out_pil.height}",
-                        lines[-1],
-                        count=1,
-                    )
-                    infotext = "\n".join(lines)
-            except Exception as info_error:
-                if debug_mode:
-                    print(f"[SeedVR2] create_infotext fallback: {info_error}")
-
-                # Parser-compatible fallback: Forge Neo requires at least three
-                # comma-separated parameters on the final line.
-                prompt_part = prompt_text
-                if negative_prompt_text:
-                    prompt_part += f"\nNegative prompt: {negative_prompt_text}"
-                infotext = (
-                    f"{prompt_part}\n"
-                    f"Seed: {int(args.seed)}, "
-                    f"Size: {out_pil.width}x{out_pil.height}, "
-                    f"SeedVR2 Model: {dit_model_name}, "
-                    f"SeedVR2 Resolution: {int(resolution)}"
-                ).strip()
+            infotext = _seedvr2_infotext(
+                original_info, prompt_text, negative_prompt_text, int(args.seed),
+                input_img.size, out_pil.size, dit_model_name, vae_model_name, int(resolution),
+            )
 
             # Automatic disk saving is optional. When disabled, the result is
             # only shown in the gallery and can still be saved manually with
