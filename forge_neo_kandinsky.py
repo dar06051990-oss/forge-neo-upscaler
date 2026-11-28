@@ -354,6 +354,25 @@ def target_size(w,h,sizing,scale,mode,res,tw,th,fit):
     else: ratio=min(tw/w,th/h)
     return max(1,round(w*ratio)),max(1,round(h*ratio)),"fit"
 
+def normalize_overlap(value, default=0.25):
+    """Accept percent UI values and legacy fractions; reject stale pixel values."""
+    try:
+        ratio = float(value)
+        if 10 <= ratio <= 50:
+            ratio /= 100
+        if math.isfinite(ratio) and 0.10 <= ratio <= 0.50:
+            return ratio
+    except (TypeError, ValueError, OverflowError):
+        pass
+    try:
+        fallback = float(default)
+        if math.isfinite(fallback) and 0.10 <= fallback <= 0.50:
+            return fallback
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return 0.25
+
+
 @torch.inference_mode()
 def run_image_upscale(model,vae,pil_image,*,sizing_mode="scale",scale_factor=2.,resolution_mode="shortest_edge",target_resolution=2048,target_width=2048,target_height=2048,resize_fit_mode="fit",creativity=4,kernels="fast",tile_batch=1,overlap_override=None):
     start=time.perf_counter(); w,h=pil_image.size
@@ -362,8 +381,8 @@ def run_image_upscale(model,vae,pil_image,*,sizing_mode="scale",scale_factor=2.,
     passes=[2] if ratio<=2.001 else [4] if ratio<=4.001 else [4,2] if ratio<=8.001 else [4,4]
     if not 0<=creativity<=8 or not 1<=tile_batch<=8:
         raise ValueError("Invalid creativity or tile batch")
-    overlap=model.overlap if overlap_override is None else float(overlap_override)
-    if not 0<=overlap<1: raise ValueError("Invalid overlap")
+    overlap=normalize_overlap(overlap_override, model.overlap)
+    print(f"[Forge Neo Upscaler] Kandinsky Tile Overlap: {overlap:.0%} (input={overlap_override!r})")
     rgb=pil_image.convert("RGB")
     pixels=torch.from_numpy(np.array(rgb,dtype=np.float32)/255).permute(2,0,1).unsqueeze(0).contiguous()
     for factor in passes:

@@ -14,3 +14,4 @@ jobs:
           python-version: '3.13'
       - run: python -m py_compile forge_neo_kandinsky.py scripts/seedvr2_script.py src/utils/constants.py
       - run: python tests/test_upscaler_model_folders.py
+      - run: python tests/test_kandinsky_overlap.py

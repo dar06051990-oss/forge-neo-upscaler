@@ -143,7 +143,7 @@ class Script(scripts.Script):
                 with gr.Accordion("Advanced Settings (Tiling)", open=False):
                     k_controls.extend([
                         gr.Slider(label="Tile Batch", minimum=1, maximum=8, step=1, value=1),
-                        gr.Slider(label="Tile Overlap", minimum=0.10, maximum=0.50, step=0.05, value=0.25),
+                        gr.Slider(label="Kandinsky Tile Overlap (%)", minimum=10, maximum=50, step=5, value=25, elem_id=prefix+"_overlap_percent"),
                     ])
         if not available:
             gr.Markdown("Kandinsky SR backend failed to load. Error: " + missing)
@@ -259,7 +259,7 @@ class Script(scripts.Script):
                     resolution_mode=res_mode, target_resolution=int(target_res),
                     target_width=int(target_w), target_height=int(target_h),
                     resize_fit_mode=fit_mode, creativity=int(creativity), kernels=kernels,
-                    tile_batch=int(tile_batch), overlap_override=float(overlap),
+                    tile_batch=int(tile_batch), overlap_override=overlap,
                 )
                 if shared.state.interrupted:
                     break
