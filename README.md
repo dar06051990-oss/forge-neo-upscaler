@@ -8,7 +8,7 @@ Formerly `seedvr2-webui-neo-extension`. Existing users can update their installa
 
 Install this repository through **Extensions → Install from URL**, or update an existing SeedVR2 extension through Forge's extension manager. Restart Forge completely and refresh the browser.
 
-Repository: https://github.com/dar06051990-oss/seedvr2-webui-neo-extension
+Repository: https://github.com/dar06051990-oss/forge-neo-upscaler
 
 Both engines are now included in this extension. No separate Kandinsky SR extension, ComfyUI installation or additional Python environment is required. Download the model files separately as described below. If the original Kandinsky SR extension is already installed, you may disable or remove it; it is no longer a dependency.
 
