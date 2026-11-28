@@ -1,0 +1,17 @@
+name: Upscaler regression checks
+on:
+  push:
+    branches: [main, test/forge-neo-upscaler]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m py_compile scripts/seedvr2_script.py src/utils/constants.py
+      - run: python tests/test_upscaler_model_folders.py

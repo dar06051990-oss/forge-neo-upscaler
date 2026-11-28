@@ -1,62 +1,60 @@
-﻿# seedvr2-webui-neo-extension
- ## Forge Neo compatibility fixes and additions
+# Forge Neo Upscaler
 
-This fork keeps the original SeedVR2 WebUI extension behavior and adds Forge Neo compatibility fixes plus extra model support:
+Two AI image-upscaling engines in one Script interface for Stable Diffusion WebUI Forge Neo: **SeedVR2** and **Kandinsky SR (ImageSR 2.0)**.
 
-- fixes the 💾 save/download button after SeedVR2 upscaling;
-- preserves Seed and generation infotext correctly;
-- adds an optional **Auto-save SeedVR2 Result** setting;
-- auto-save is disabled by default, so results are not duplicated to the output folder unless enabled;
-- adds an **Img2Img Mode** selector:
-  - **SeedVR2 only (upscale input image)** — original behavior;
-  - **Run Forge img2img, then SeedVR2** — runs the normal Forge img2img pipeline first and then upscales its result;
-- adds native loading for Forge/Comfy quantized `.safetensors` SeedVR2 models using `*.comfy_quant` metadata:
-  - **INT8 Tensorwise / ConvRot** (`int8_tensorwise`);
-  - **W4A8 ConvRot** (`asym_w4a8_int8`);
-  - **INT4 / W4A4 ConvRot** (`convrot_w4a4`);
-  - mixed INT4 checkpoints with INT8 fallback layers are supported;
-- quantized Linear weights remain packed in memory and execute through `comfy-kitchen` instead of being expanded to BF16 during loading.
+Formerly `seedvr2-webui-neo-extension`. Existing users can update their installation in place; there is no need to install a second copy.
 
-Regular FP16/BF16/FP8/GGUF loading paths remain available.
+## Installation
 
-Native quantized `.safetensors` support requires a Forge Neo build with `comfy-kitchen>=0.2.15` available.
+Install this repository through **Extensions → Install from URL**, or update an existing SeedVR2 extension through Forge's extension manager. Restart Forge completely and refresh the browser.
 
-Based on the original project by yamosin.
+Repository: https://github.com/dar06051990-oss/seedvr2-webui-neo-extension
 
----
+For Kandinsky SR, also install the original [sd-forge-kandinsky-sr](https://github.com/CjBloodZ/sd-forge-kandinsky-sr) extension by CjBloodZ. Its backend is loaded from the separately installed extension. No Kandinsky source code or model weights are bundled here. SeedVR2 remains available when that optional backend is not installed. If you do not want the original Kandinsky UI, you can try disabling its extension in Forge while keeping its files on disk, then restart.
 
-如果 `install.py`没有正确运行，请自己在环境里使用以下命令安装
-```
-pip install rotary-embedding-torch
-```
+SeedVR2 dependencies are unchanged. If its install script fails, install `rotary-embedding-torch` in the Python environment used by Forge. Native quantized SeedVR2 checkpoints require a compatible Forge Neo/comfy-kitchen build (at least 0.2.15 for the original quantized support). Kandinsky SR requires a compatible Forge Neo build as described by its author.
 
-seedvr2模型请放置在`./model/seedvr2`文件夹下，包括`ema_vae_fp16.safetensors`和seedvr2模型如`seedvr2_ema_7b_sharp-Q4_K_M.gguf`（或safetensors）
+## Models
 
+Both engines can use a common model directory. Place files directly in `models/Upscaler/`, or organize them in engine-specific subfolders:
 
-
-If `install.py` fails to execute properly, please manually run the following command in your environment:
-
-```
-pip install rotary-embedding-torch
+```text
+webui/
+  models/
+    Upscaler/
+      seedvr2/
+        seedvr2_ema_7b-Q4_K_M.gguf
+        ema_vae_fp16.safetensors
+      kandinskysr/
+        kandinsky_image_sr_2.0_int8_convrot.safetensors
+        ae.safetensors
 ```
 
-Please place the SeedVR2 models in the `./model/seedvr2` directory. This includes `ema_vae_fp16.safetensors` and SeedVR2 models such as `seedvr2_ema_7b_sharp-Q4_K_M.gguf` (or `.safetensors` files).
+The common folder is created automatically. The engine subfolders may also be directory links (symlinks or Windows junctions). Models are filtered for the selected engine; use recognizable original checkpoint filenames in the common folder.
 
-## 使用
-通过最下面的 脚本 使用此扩展，一般仅需要修改 Upscale Resolution (Shortest Edge)以提高分辨率，该脚本在txt2img和img2img有不同运作方式：
+Legacy SeedVR2 model folders and Kandinsky discovery paths remain supported. FLUX.1 `ae.safetensors` may remain in Forge's standard `models/VAE/` directory. Existing models do not need to be duplicated.
 
-txt2img:在所有扩展和图像生成之后，获取图像并进行seedvr2上采样
+- SeedVR2 supports FP16/BF16/FP8/GGUF and compatible native quantized safetensors (INT8 Tensorwise/ConvRot, W4A8 ConvRot, INT4/W4A4 ConvRot, including INT8 fallback layers).
+- Kandinsky ImageSR 2.0 supports BF16 and INT8 ConvRot with the original FLUX.1 VAE. Download its checkpoints from [Kandinsky-SR-ComfyUI](https://huggingface.co/PedroMarinhoDev/Kandinsky-SR-ComfyUI/tree/main/diffusion_models/kandinsky-sr).
 
-img2img:跳过img2img，直接使用seedvr2上采样
+## Usage
 
+Choose **Forge Neo Upscaler** in the **Script** dropdown at the bottom of txt2img or img2img, then select the desired **Upscale Engine**.
 
-Use this extension via the **Script** dropdown menu at the bottom of the page. Generally, you only need to adjust the **Upscale Resolution (Shortest Edge)** to increase the resolution.
+- **SeedVR2:** target shortest-edge resolution, seed, noise and VAE tiling settings. The legacy workflow and model loader are retained.
+- **Kandinsky SR:** scale or target resolution, Creativity, fast/exact kernels and tiling controls.
+- **txt2img:** generate normally with Forge, then upscale.
+- **img2img:** upscale the input directly, or run normal Forge img2img first and upscale its result.
+- Manual gallery saving remains available. Automatic saving of the upscaled result is optional and disabled by default.
+- The integration attempts to release the other engine's model cache before running the selected engine. Changing a UI selection alone does not unload models.
+- Interruption uses Forge's existing Stop mechanism.
 
-The script functions differently depending on the mode:
+## v1.0.0
 
-*   **txt2img**: Performs SeedVR2 upscaling on the image *after* the generation process and all other extensions have completed.
-*   **img2img / SeedVR2 only**: Bypasses the standard img2img processing and directly applies SeedVR2 upscaling to the input image.
-*   **img2img / Run Forge img2img, then SeedVR2**: Runs the regular Forge img2img pipeline first, then applies SeedVR2 to the generated image.
+First release under the Forge Neo Upscaler name. Includes the tested dual-engine integration, a shared model directory, engine-specific subfolders and directory-link support. Existing SeedVR2 functionality is retained; Kandinsky is an optional external backend.
 
-<img width="1660" height="694" alt="image" src="https://github.com/user-attachments/assets/777c34e7-aca6-4e51-9994-f02f817311ea" />
+The owner tested the integration and folder layout in Forge Neo on Windows. Automated Python syntax and model-folder tests are included; this is not a guarantee for every GPU, checkpoint, or Forge version.
 
+## Credits
+
+Based on the original SeedVR2 WebUI integration by yamosin and the SeedVR2 project. Kandinsky ImageSR integration uses the separately installed backend by [CjBloodZ](https://github.com/CjBloodZ/sd-forge-kandinsky-sr). Model authors and upstream projects retain their respective rights.
