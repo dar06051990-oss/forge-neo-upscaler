@@ -19,13 +19,60 @@ import modules.sd_models
 
 # 定义扩展根目录
 EXTENSION_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODEL_DIR = os.path.join(EXTENSION_ROOT, "models", "SeedVR2") 
+MODEL_DIR = os.path.join(shared.models_path, "Upscaler")
+LEGACY_SEED_DIRS = (
+    os.path.join(EXTENSION_ROOT, "models", "SeedVR2"),
+    os.path.join(shared.models_path, "SeedVR2"),
+)
 
-# 如果默认目录不存在，尝试查找 WebUI 主目录的 models
-if not os.path.exists(MODEL_DIR):
-    MODEL_DIR_FALLBACK = os.path.join(shared.models_path, "SeedVR2")
-    if os.path.exists(MODEL_DIR_FALLBACK):
-        MODEL_DIR = MODEL_DIR_FALLBACK
+
+def _model_files(directory):
+    try:
+        return [name for name in sorted(os.listdir(directory), key=str.casefold)
+                if os.path.isfile(os.path.join(directory, name))]
+    except OSError:
+        return []
+
+
+def _seed_choices():
+    dit, vae = {}, {}
+    for directory in (MODEL_DIR, *LEGACY_SEED_DIRS):
+        for name in _model_files(directory):
+            low = name.lower()
+            if not low.endswith((".gguf", ".safetensors")):
+                continue
+            if directory == MODEL_DIR and not ("seedvr2" in low or low.startswith("ema_vae")):
+                continue
+            if "kandinsky" in low or low in ("ae.safetensors", "ae.gguf"):
+                continue
+            target = vae if "vae" in low else dit
+            target.setdefault(name.casefold(), name)
+    return list(dit.values()), list(vae.values())
+
+
+def _kandinsky_choices(registry):
+    sr, vae = {}, {}
+    for name in _model_files(MODEL_DIR):
+        low = name.lower()
+        if not low.endswith(registry.EXTENSIONS):
+            continue
+        path = os.path.join(MODEL_DIR, name)
+        if "kandinsky_image_sr" in low or "imagesr" in low:
+            sr[name] = path
+        elif not ("seedvr2" in low or low.startswith("ema_vae")) and (
+            low in ("ae.safetensors", "ae.sft") or "flux" in low and ("vae" in low or "ae" in low)
+        ):
+            vae[name] = path
+    for label, path in registry.scan_image_sr_models().items():
+        low = os.path.basename(path).lower()
+        if "kandinsky_image_sr" in low or "imagesr" in low:
+            sr.setdefault(label, path)
+    for label, path in registry.scan_image_vae_models().items():
+        low = os.path.basename(path).lower()
+        if "seedvr2" not in low and not low.startswith("ema_vae"):
+            vae.setdefault(label, path)
+    return sr, vae
+
 
 # 定义一个自定义异常，用于优雅地中断 SeedVR2
 class SeedVR2Interrupted(Exception):
@@ -65,6 +112,7 @@ class Script(scripts.Script):
 
     def ui(self, is_img2img):
         _UPSCALER_INSTANCES.add(self)
+        os.makedirs(MODEL_DIR, exist_ok=True)
         try:
             ui, _, _, _ = self._kandinsky()
             available = True
@@ -84,7 +132,7 @@ class Script(scripts.Script):
             if available:
                 gr.Markdown("Kandinsky ImageSR 2.0 backend by CjBloodZ")
                 prefix = "neo_upscaler_ksr_i2i" if is_img2img else "neo_upscaler_ksr_t2i"
-                c = ui.build_upscale_sizing_controls(prefix, "en")
+                c = self._kandinsky_model_ui(prefix)
                 k_controls = [c[k] for k in (
                     "dit", "vae", "sizing_mode", "scale_preset", "custom_scale",
                     "res_mode", "target_res", "target_w", "target_h", "fit_mode",
@@ -153,7 +201,10 @@ class Script(scripts.Script):
             return Processed(p, [], p.seed, "Interrupted")
         if not dit or not vae:
             return Processed(p, [], p.seed, "Select a Kandinsky model and FLUX.1 VAE")
-        dit_path, vae_path = ui.resolve_model_paths(dit, vae, lang="en")
+        sr_map, vae_map = _kandinsky_choices(registry)
+        if dit not in sr_map or vae not in vae_map:
+            raise FileNotFoundError("Selected Kandinsky model or VAE not found. Refresh models.")
+        dit_path, vae_path = sr_map[dit], vae_map[vae]
         started = time.perf_counter()
         base = None
         if isinstance(p, StableDiffusionProcessingTxt2Img) or not bypass_i2i:
@@ -240,17 +291,50 @@ class Script(scripts.Script):
                          all_prompts=prompts, all_negative_prompts=negatives,
                          all_seeds=seeds, all_subseeds=subseeds, infotexts=infos)
 
+    def _kandinsky_model_ui(self, prefix):
+        _, registry, _, _ = self._kandinsky()
+        def choices():
+            sr, vae = _kandinsky_choices(registry)
+            return (list(sr), list(vae),
+                    registry.default_choice(list(sr), ("int8_convrot", "bf16")),
+                    registry.default_choice(list(vae), ("ae.safetensors", "flux")))
+        sl, vl, sd, vd = choices()
+        with gr.Row():
+            dit = gr.Dropdown(label="Model", choices=sl, value=sd, elem_id=prefix+"_dit")
+            vae = gr.Dropdown(label="VAE", choices=vl, value=vd, elem_id=prefix+"_vae")
+            refresh = gr.Button("↻", scale=0, min_width=40)
+            unload = gr.Button("🧹", scale=0, min_width=40)
+        def reload_models(old_dit, old_vae):
+            sl, vl, sd, vd = choices()
+            return gr.update(choices=sl, value=old_dit if old_dit in sl else sd), gr.update(choices=vl, value=old_vae if old_vae in vl else vd)
+        refresh.click(reload_models, inputs=[dit, vae], outputs=[dit, vae])
+        unload.click(lambda: registry.GLOBAL_CACHE.unload_all(), inputs=[], outputs=[])
+        sizing = gr.Radio(label="Sizing Mode", choices=[("Scale", "scale"), ("Target Resolution", "resolution")], value="scale")
+        with gr.Group(visible=True) as scale_group:
+            preset = gr.Radio(label="Scale", choices=[("2x", "2x"), ("4x", "4x"), ("Custom", "custom")], value="2x")
+            custom = gr.Slider(label="Custom Scale", minimum=1, maximum=8, step=.25, value=2, visible=False)
+        with gr.Group(visible=False) as res_group:
+            mode = gr.Radio(label="Resolution Mode", choices=[("Shortest Edge", "shortest_edge"), ("Longest Edge", "longest_edge"), ("Width × Height", "width_height")], value="shortest_edge")
+            target = gr.Slider(label="Target Resolution", minimum=512, maximum=8192, step=64, value=2048)
+            with gr.Group(visible=False) as dimensions:
+                with gr.Row():
+                    width = gr.Slider(label="Width", minimum=256, maximum=8192, step=8, value=2048)
+                    height = gr.Slider(label="Height", minimum=256, maximum=8192, step=8, value=2048)
+                    swap = gr.Button("⇄", scale=0, min_width=40)
+                fit = gr.Radio(label="Fit Mode", choices=[("Fit", "fit"), ("Crop", "crop"), ("Stretch", "stretch")], value="fit")
+        with gr.Row():
+            creativity = gr.Slider(label="Creativity / Detail (0 = faithful, 4 = default, 8 = max detail)", minimum=0, maximum=8, step=1, value=4)
+            kernels = gr.Radio(label="Kernels", choices=["fast", "exact"], value="fast")
+        sizing.change(lambda m: (gr.update(visible=m=="scale"), gr.update(visible=m=="resolution")), inputs=[sizing], outputs=[scale_group, res_group], queue=False)
+        preset.change(lambda m: gr.update(visible=m=="custom"), inputs=[preset], outputs=[custom], queue=False)
+        mode.change(lambda m: (gr.update(visible=m!="width_height"), gr.update(visible=m=="width_height")), inputs=[mode], outputs=[target, dimensions], queue=False)
+        swap.click(lambda w,h: (h,w), inputs=[width,height], outputs=[width,height], queue=False)
+        return dict(dit=dit, vae=vae, sizing_mode=sizing, scale_preset=preset, custom_scale=custom,
+                    res_mode=mode, target_res=target, target_w=width, target_h=height, fit_mode=fit,
+                    creativity=creativity, kernels=kernels)
+
     def _seed_ui(self, is_img2img):
-        # --- 文件扫描 ---
-        all_files = []
-        if os.path.exists(MODEL_DIR):
-            all_files = [f for f in os.listdir(MODEL_DIR) if f.endswith(".gguf") or f.endswith(".safetensors")]
-        
-        dit_choices = [f for f in all_files if "vae" not in f.lower()] 
-        vae_choices = [f for f in all_files if "vae" in f.lower()]     
-        
-        if not dit_choices: dit_choices = all_files
-        if not vae_choices: vae_choices = all_files
+        dit_choices, vae_choices = _seed_choices()
 
         default_dit = dit_choices[0] if dit_choices else ""
         default_vae = next((f for f in vae_choices if "ema_vae_fp16" in f), vae_choices[0] if vae_choices else "")

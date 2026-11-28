@@ -118,6 +118,15 @@ def find_model_file(filename: str, fallback_dir: Optional[str] = None) -> str:
     Returns:
         str: Full path to the model file
     """
+    # Forge Neo Upscaler: shared directory first, then legacy SeedVR2 paths.
+    # This only applies when the caller explicitly uses the Upscaler directory.
+    if fallback_dir and os.path.basename(os.path.normpath(fallback_dir)).lower() == "upscaler":
+        for directory in (fallback_dir, os.path.join(get_script_directory(), "models", "SeedVR2"),
+                          os.path.join(os.path.dirname(fallback_dir), "SeedVR2")):
+            candidate = os.path.join(directory, filename)
+            if os.path.isfile(candidate):
+                return candidate
+
     # Get all model files
     model_files = get_all_model_files()
     
