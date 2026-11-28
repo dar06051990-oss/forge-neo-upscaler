@@ -1,5 +1,11 @@
-﻿# seedvr2-webui-neo-extension
- ## Forge Neo compatibility fixes and additions
+﻿# Forge Neo Upscaler — integration test
+## Integration test
+
+Choose **Forge Neo Upscaler** from Forge's Script dropdown, then choose SeedVR2 or Kandinsky SR. SeedVR2 is unchanged. Kandinsky SR is an optional backend provided by the separately installed [CjBloodZ extension](https://github.com/CjBloodZ/sd-forge-kandinsky-sr). No Kandinsky source code or model files are redistributed. Its model and VAE paths stay unchanged. Restart Forge after installing the backend. The original Kandinsky script may be hidden by disabling its extension after the files are installed; the integration loads the backend directly. If the backend cannot be imported, SeedVR2 remains available.
+
+Test branch only; not a production release.
+
+## Forge Neo compatibility fixes and additions
 
 This fork keeps the original SeedVR2 WebUI extension behavior and adds Forge Neo compatibility fixes plus extra model support:
 

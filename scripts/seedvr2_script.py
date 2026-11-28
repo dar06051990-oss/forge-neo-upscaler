@@ -1,4 +1,8 @@
 import os
+import gc
+import weakref
+import importlib
+import time
 import sys
 import gradio as gr
 from modules import scripts, processing, images, shared
@@ -27,14 +31,215 @@ if not os.path.exists(MODEL_DIR):
 class SeedVR2Interrupted(Exception):
     pass
 
+_UPSCALER_INSTANCES = weakref.WeakSet()
+
+
 class Script(scripts.Script):
     def title(self):
-        return "SeedVR2 Native Upscaler (24G)"
+        return "Forge Neo Upscaler"
 
     def show(self, is_img2img):
         return True
 
+
+    def _kandinsky(self):
+        # Reuse the separately installed CjBloodZ extension, never vendor its code.
+        package = "kandinsky_sr_forge"
+        if package not in sys.modules:
+            roots = [os.path.dirname(EXTENSION_ROOT)]
+            try:
+                for root in roots:
+                    for name in sorted(os.listdir(root)):
+                        candidate = os.path.join(root, name)
+                        if os.path.isfile(os.path.join(candidate, package, "__init__.py")):
+                            if candidate not in sys.path:
+                                sys.path.insert(0, candidate)
+                            break
+            except OSError:
+                pass
+        ui = importlib.import_module(package + ".ui_shared")
+        registry = importlib.import_module(package + ".registry")
+        image = importlib.import_module(package + ".image")
+        ops = importlib.import_module(package + ".ops")
+        return ui, registry, image, ops
+
     def ui(self, is_img2img):
+        _UPSCALER_INSTANCES.add(self)
+        try:
+            ui, _, _, _ = self._kandinsky()
+            available = True
+            missing = ""
+        except Exception as exc:
+            available = False
+            missing = str(exc)
+        engine = gr.Radio(
+            label="Upscale Engine",
+            choices=["SeedVR2", "Kandinsky SR"] if available else ["SeedVR2"],
+            value="SeedVR2",
+        )
+        with gr.Group(visible=True) as seed_panel:
+            seed_controls = self._seed_ui(is_img2img)
+        with gr.Group(visible=False) as kandinsky_panel:
+            k_controls = []
+            if available:
+                gr.Markdown("Kandinsky ImageSR 2.0 backend by CjBloodZ")
+                prefix = "neo_upscaler_ksr_i2i" if is_img2img else "neo_upscaler_ksr_t2i"
+                c = ui.build_upscale_sizing_controls(prefix, "en")
+                k_controls = [c[k] for k in (
+                    "dit", "vae", "sizing_mode", "scale_preset", "custom_scale",
+                    "res_mode", "target_res", "target_w", "target_h", "fit_mode",
+                    "creativity", "kernels",
+                )]
+                k_controls.extend([
+                    gr.Checkbox(label="Upscale input without Forge img2img", value=True, visible=is_img2img),
+                    gr.Checkbox(label="Unload SD Checkpoint", value=True),
+                    gr.Checkbox(label="Save Extra Copy of Original", value=False),
+                    gr.Checkbox(label="Auto-save Upscale Result", value=False),
+                ])
+                with gr.Accordion("Advanced Settings (Tiling)", open=False):
+                    k_controls.extend([
+                        gr.Slider(label="Tile Batch", minimum=1, maximum=8, step=1, value=1),
+                        gr.Slider(label="Tile Overlap", minimum=0.10, maximum=0.50, step=0.05, value=0.25),
+                    ])
+        if not available:
+            gr.Markdown("Kandinsky SR is unavailable. Install CjBloodZ/sd-forge-kandinsky-sr separately and restart Forge. Error: " + missing)
+        engine.change(
+            fn=lambda choice: (gr.update(visible=choice == "SeedVR2"),
+                               gr.update(visible=choice == "Kandinsky SR")),
+            inputs=[engine], outputs=[seed_panel, kandinsky_panel], queue=False,
+        )
+        return [engine, *seed_controls, *k_controls]
+
+    def _release_seedvr2(self):
+        # Both txt2img and img2img can keep their own runner context.
+        for instance in list(_UPSCALER_INSTANCES):
+            cache = getattr(instance, "runner_cache", None)
+            if cache is not None:
+                cache.clear()
+        if EXTENSION_ROOT not in sys.path:
+            sys.path.insert(0, EXTENSION_ROOT)
+        cache_module = sys.modules.get("src.core.model_cache")
+        if cache_module is not None:
+            cache = cache_module.get_global_cache()
+            cache.remove_dit({"node_id": "forge_dit"})
+            cache.remove_vae({"node_id": "forge_vae"})
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def run(self, p, engine, *values):
+        if engine == "SeedVR2":
+            # Do not load the other engine just to unload it.
+            registry = sys.modules.get("kandinsky_sr_forge.registry")
+            if registry is not None:
+                registry.GLOBAL_CACHE.unload_all()
+            return self._seed_run(p, *values[:15])
+        if engine != "Kandinsky SR":
+            return Processed(p, [], p.seed, "Unknown upscale engine")
+        try:
+            self._release_seedvr2()
+            return self._run_kandinsky(p, *values[15:])
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            return Processed(p, [], p.seed, f"Kandinsky SR error: {exc}")
+
+    def _run_kandinsky(self, p, dit, vae, sizing, scale_preset, custom_scale,
+                       res_mode, target_res, target_w, target_h, fit_mode,
+                       creativity, kernels, bypass_i2i, unload_sd, save_original,
+                       auto_save_result, tile_batch, overlap):
+        ui, registry, image, ops = self._kandinsky()
+        if shared.state.interrupted:
+            return Processed(p, [], p.seed, "Interrupted")
+        if not dit or not vae:
+            return Processed(p, [], p.seed, "Select a Kandinsky model and FLUX.1 VAE")
+        dit_path, vae_path = ui.resolve_model_paths(dit, vae, lang="en")
+        started = time.perf_counter()
+        base = None
+        if isinstance(p, StableDiffusionProcessingTxt2Img) or not bypass_i2i:
+            # Run normal Forge generation without recursively invoking this script.
+            runner = getattr(p, "scripts", None)
+            items = getattr(runner, "scripts", None)
+            active = next((item for item in items or [] if item is self or item.title() == self.title()), None)
+            pos = items.index(active) if active is not None else None
+            if active is not None:
+                items.pop(pos)
+            try:
+                base = processing.process_images(p)
+            finally:
+                if active is not None:
+                    items.insert(pos, active)
+            if shared.state.interrupted or not base or not base.images:
+                return base or Processed(p, [], p.seed, "Interrupted")
+            offset = int(getattr(base, "index_of_first_image", 0) or 0)
+            source = list(base.images[offset:])
+        else:
+            source = list(getattr(p, "init_images", None) or [])
+        if not source:
+            return Processed(p, [], p.seed, "No input images")
+        if unload_sd:
+            registry.unload_forge_sd_models()
+        outputs, infos, seeds, prompts, negatives, subseeds = [], [], [], [], [], []
+
+        def at(field, i, fallback):
+            values = getattr(base, field, None) if base is not None else None
+            if isinstance(values, (list, tuple)) and i < len(values):
+                return values[i]
+            if isinstance(fallback, (list, tuple)):
+                return fallback[min(i, len(fallback) - 1)] if fallback else ""
+            return fallback
+
+        try:
+            model = registry.GLOBAL_CACHE.get_image_sr(dit_path)
+            decoder = registry.GLOBAL_CACHE.get_image_vae(vae_path)
+            for i, original in enumerate(source):
+                if shared.state.interrupted:
+                    break
+                seed = int(at("all_seeds", i, getattr(p, "seed", -1)) or -1)
+                if seed < 0:
+                    seed = random.randint(0, 2147483647)
+                prompt = str(at("all_prompts", i, getattr(p, "prompt", "")) or "")
+                negative = str(at("all_negative_prompts", i, getattr(p, "negative_prompt", "")) or "")
+                subseed = int(at("all_subseeds", i, getattr(p, "subseed", -1)) or -1)
+                if save_original:
+                    original_info = at("infotexts", i + (offset if base is not None else 0), "")
+                    images.save_image(original, p.outpath_samples, "", seed, prompt,
+                                      shared.opts.samples_format, info=original_info, p=p, suffix="-original")
+                result, _ = image.run_image_upscale(
+                    model, decoder, original,
+                    sizing_mode=sizing, scale_factor=ui.resolve_scale_factor(scale_preset, custom_scale),
+                    resolution_mode=res_mode, target_resolution=int(target_res),
+                    target_width=int(target_w), target_height=int(target_h),
+                    resize_fit_mode=fit_mode, creativity=int(creativity), kernels=kernels,
+                    tile_batch=int(tile_batch), overlap_override=float(overlap),
+                )
+                if shared.state.interrupted:
+                    break
+                # Keep a Forge-parser-compatible parameter line for manual gallery saving.
+                info = (prompt + ("\nNegative prompt: " + negative if negative else "") +
+                        f"\nSeed: {seed}, Size: {result.width}x{result.height}, "
+                        f"Kandinsky SR Model: {os.path.basename(dit_path)}, "
+                        f"Kandinsky SR Creativity: {int(creativity)}, Kandinsky SR Kernels: {kernels}")
+                if auto_save_result:
+                    images.save_image(result, p.outpath_samples, "", seed, prompt,
+                                      shared.opts.samples_format, info=info, p=p, suffix="-ksr")
+                outputs.append(result)
+                infos.append(info)
+                seeds.append(seed)
+                prompts.append(prompt)
+                negatives.append(negative)
+                subseeds.append(subseed)
+        except ops.KandinskySRInterrupted:
+            print("[Forge Neo Upscaler] Interrupted.")
+        finally:
+            print(f"[Forge Neo Upscaler] Kandinsky SR elapsed: {time.perf_counter() - started:.2f}s")
+        if not outputs:
+            return Processed(p, [], p.seed, "Interrupted" if shared.state.interrupted else "No output")
+        return Processed(p, outputs, seed=seeds[0], info=infos[0],
+                         all_prompts=prompts, all_negative_prompts=negatives,
+                         all_seeds=seeds, all_subseeds=subseeds, infotexts=infos)
+
+    def _seed_ui(self, is_img2img):
         # --- 文件扫描 ---
         all_files = []
         if os.path.exists(MODEL_DIR):
@@ -91,7 +296,7 @@ class Script(scripts.Script):
 
         return [dit_model, vae_model, seed, resolution, img2img_mode, input_noise, latent_noise, force_reload, unload_sd, save_original, auto_save_result, use_tile_vae, tile_size, tile_overlap, debug_mode]
 
-    def run(self, p, dit_model_name, vae_model_name, seed, resolution, img2img_mode, input_noise, latent_noise, force_reload, unload_sd, save_original, auto_save_result, use_tile_vae, tile_size, tile_overlap, debug_mode):
+    def _seed_run(self, p, dit_model_name, vae_model_name, seed, resolution, img2img_mode, input_noise, latent_noise, force_reload, unload_sd, save_original, auto_save_result, use_tile_vae, tile_size, tile_overlap, debug_mode):
         if EXTENSION_ROOT not in sys.path:
             sys.path.insert(0, EXTENSION_ROOT)
         
