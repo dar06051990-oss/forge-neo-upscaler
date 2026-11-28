@@ -12,6 +12,7 @@ import json
 import math
 import os
 import time
+from tqdm.auto import tqdm
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -319,31 +320,44 @@ def upscale_pass(model,vae,pixels,factor,creativity,fast,tile_batch,overlap):
     device=model.patcher.load_device; timestep=TIMES[factor][creativity]; index=model.index(timestep)
     # Load both models with Forge's own VRAM manager; its manual casts support offloading.
     needed=max(vae.memory_used_decode((tile_batch,16,tile//8,tile//8),vae.vae_dtype), tile_batch*(tile//16)**2*62*1024+256*2**20)
+    print(f"[Kandinsky SR] x{factor}: {w}x{h} -> {w*factor}x{h*factor} | tiles: {len(cells)} ({len(xx)}x{len(yy)}) | tile: {tile}px | batch: {tile_batch}", flush=True)
+    print(f"[Kandinsky SR] Creativity: {creativity} | timestep: {timestep:g} | kernels: {'fast' if fast else 'exact'}", flush=True)
+    load_started=time.perf_counter()
     mm.load_models_gpu([model.patcher,vae.patcher],memory_required=needed)
+    print(f"[Kandinsky SR] Models ready in {time.perf_counter()-load_started:.2f}s", flush=True)
+    pass_started=time.perf_counter()
     shared.state.sampling_steps=len(cells); shared.state.sampling_step=0
-    for start in range(0,len(cells),tile_batch):
-        check_stop()
-        chunk=cells[start:start+tile_batch]
-        batch=torch.cat([F.interpolate(x[:,:,yy[i]:yy[i]+low,xx[j]:xx[j]+low],size=(tile,tile),mode="bicubic",align_corners=False) for i,j in chunk]).clamp_(0,1)
-        # Reference uses the posterior mean, not random VAE sampling.
-        vinput=(batch*2-1).to(device=vae.device,dtype=vae.vae_dtype)
-        moment=vae.first_stage_model.encoder(vinput)
-        latent=moment.chunk(2,dim=1)[0].float().to(device)*model.scaling
-        del moment,vinput,batch
-        check_stop()
-        pred=model.patcher.model(latent.to(torch.bfloat16),index,fast).float()
-        corrected=(latent-timestep*pred)/model.scaling
-        del pred,latent
-        check_stop()
-        decoded=vae.first_stage_model.decode(corrected.to(device=vae.device,dtype=vae.vae_dtype)).float()
-        decoded=((decoded+1)*.5).clamp_(0,1).cpu()
-        del corrected
-        for k,(i,j) in enumerate(chunk):
-            window=_window(tile,i==0,i==len(yy)-1)[:,None]*_window(tile,j==0,j==len(xx)-1)[None,:]
-            y=yy[i]*factor; z=xx[j]*factor
-            accum[:,:,y:y+tile,z:z+tile]+=decoded[k:k+1]*window
-            weight[:,:,y:y+tile,z:z+tile]+=window
-        shared.state.sampling_step=min(start+len(chunk),len(cells))
+    with tqdm(total=len(cells), desc=f"Kandinsky SR x{factor}", unit="tile", dynamic_ncols=True, leave=True) as progress:
+        for start in range(0,len(cells),tile_batch):
+            check_stop()
+            progress.set_postfix_str('VAE encode', refresh=True)
+            chunk=cells[start:start+tile_batch]
+            batch=torch.cat([F.interpolate(x[:,:,yy[i]:yy[i]+low,xx[j]:xx[j]+low],size=(tile,tile),mode="bicubic",align_corners=False) for i,j in chunk]).clamp_(0,1)
+            # Reference uses the posterior mean, not random VAE sampling.
+            vinput=(batch*2-1).to(device=vae.device,dtype=vae.vae_dtype)
+            moment=vae.first_stage_model.encoder(vinput)
+            latent=moment.chunk(2,dim=1)[0].float().to(device)*model.scaling
+            del moment,vinput,batch
+            check_stop()
+            progress.set_postfix_str('DiT upscale', refresh=True)
+            pred=model.patcher.model(latent.to(torch.bfloat16),index,fast).float()
+            corrected=(latent-timestep*pred)/model.scaling
+            del pred,latent
+            check_stop()
+            progress.set_postfix_str('VAE decode', refresh=True)
+            decoded=vae.first_stage_model.decode(corrected.to(device=vae.device,dtype=vae.vae_dtype)).float()
+            decoded=((decoded+1)*.5).clamp_(0,1).cpu()
+            del corrected
+            progress.set_postfix_str('Blend tiles', refresh=True)
+            for k,(i,j) in enumerate(chunk):
+                window=_window(tile,i==0,i==len(yy)-1)[:,None]*_window(tile,j==0,j==len(xx)-1)[None,:]
+                y=yy[i]*factor; z=xx[j]*factor
+                accum[:,:,y:y+tile,z:z+tile]+=decoded[k:k+1]*window
+                weight[:,:,y:y+tile,z:z+tile]+=window
+            shared.state.sampling_step=min(start+len(chunk),len(cells))
+            progress.update(len(chunk))
+        progress.set_postfix_str("Done", refresh=True)
+    print(f"[Kandinsky SR] x{factor} processing: {time.perf_counter()-pass_started:.2f}s", flush=True)
     return (accum/weight.clamp_min_(1e-6))[:,:,:h*factor,:w*factor].contiguous()
 
 def target_size(w,h,sizing,scale,mode,res,tw,th,fit):
@@ -385,7 +399,9 @@ def run_image_upscale(model,vae,pil_image,*,sizing_mode="scale",scale_factor=2.,
     print(f"[Forge Neo Upscaler] Kandinsky Tile Overlap: {overlap:.0%} (input={overlap_override!r})")
     rgb=pil_image.convert("RGB")
     pixels=torch.from_numpy(np.array(rgb,dtype=np.float32)/255).permute(2,0,1).unsqueeze(0).contiguous()
-    for factor in passes:
+    print(f"[Kandinsky SR] Image: {w}x{h} -> {tw}x{th} | passes: {' + '.join('x'+str(x) for x in passes)}", flush=True)
+    for pass_index, factor in enumerate(passes, 1):
+        print(f"[Kandinsky SR] Pass {pass_index}/{len(passes)}", flush=True)
         check_stop()
         pixels=upscale_pass(model,vae,pixels,factor,creativity,kernels=="fast",tile_batch,overlap)
     result=Image.fromarray((pixels[0].permute(1,2,0).numpy()*255).round().clip(0,255).astype(np.uint8))
@@ -395,4 +411,6 @@ def run_image_upscale(model,vae,pil_image,*,sizing_mode="scale",scale_factor=2.,
         alpha=pil_image.getchannel("A")
         alpha=ImageOps.fit(alpha,(tw,th),method=Image.Resampling.LANCZOS) if fit=="crop" else alpha.resize((tw,th),Image.Resampling.LANCZOS)
         result.putalpha(alpha)
-    return result,{"input_size":f"{w}x{h}","output_size":f"{tw}x{th}","elapsed":time.perf_counter()-start}
+    elapsed=time.perf_counter()-start
+    print(f"[Kandinsky SR] Finished {w}x{h} -> {tw}x{th} in {elapsed:.2f}s (includes VRAM loading)", flush=True)
+    return result,{"input_size":f"{w}x{h}","output_size":f"{tw}x{th}","elapsed":elapsed}

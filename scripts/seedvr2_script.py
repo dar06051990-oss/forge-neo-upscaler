@@ -226,6 +226,7 @@ class Script(scripts.Script):
             return Processed(p, [], p.seed, "No input images")
         if unload_sd:
             registry.unload_forge_sd_models()
+        started = time.perf_counter()
         outputs, infos, seeds, prompts, negatives, subseeds = [], [], [], [], [], []
 
         def at(field, i, fallback):
@@ -237,8 +238,10 @@ class Script(scripts.Script):
             return fallback
 
         try:
+            model_started = time.perf_counter()
             model = registry.GLOBAL_CACHE.get_image_sr(dit_path)
             decoder = registry.GLOBAL_CACHE.get_image_vae(vae_path)
+            print(f"[Kandinsky SR] Checkpoint preparation: {time.perf_counter()-model_started:.2f}s", flush=True)
             for i, original in enumerate(source):
                 if shared.state.interrupted:
                     break
@@ -253,6 +256,7 @@ class Script(scripts.Script):
                     original_info = at("infotexts", i + (offset if base is not None else 0), "")
                     images.save_image(original, p.outpath_samples, "", seed, prompt,
                                       shared.opts.samples_format, info=original_info, p=p, suffix="-original")
+                print(f"[Kandinsky SR] Image {i+1}/{len(source)}", flush=True)
                 result, _ = image.run_image_upscale(
                     model, decoder, original,
                     sizing_mode=sizing, scale_factor=ui.resolve_scale_factor(scale_preset, custom_scale),
@@ -280,7 +284,7 @@ class Script(scripts.Script):
         except ops.KandinskySRInterrupted:
             print("[Forge Neo Upscaler] Interrupted.")
         finally:
-            print(f"[Forge Neo Upscaler] Kandinsky SR elapsed: {time.perf_counter() - started:.2f}s")
+            print(f"[Forge Neo Upscaler] Kandinsky SR total (after base generation): {time.perf_counter() - started:.2f}s")
         if not outputs:
             return Processed(p, [], p.seed, "Interrupted" if shared.state.interrupted else "No output")
         return Processed(p, outputs, seed=seeds[0], info=infos[0],
